@@ -1,136 +1,178 @@
-# LocalOCR v0.2.0 · 本地 OCR 引擎、HTTP API 与标注工作台
+<div align="center">
 
-这是一个**与原有私人仓库完全分离**的 OCR 项目。当前核心任务是识别用户有权处理的图片、支持其他程序通过 API 调用，以及为将来训练自有模型整理可审核的数据。它既不依赖，也不更改 `campus-toolkit/tk_tool` 代码。
+# LocalOCR
 
-## 已经实现
+**离线优先的本地 OCR 引擎、回环鉴权 HTTP API 与数据标注/微调工作台（v0.2.0）**
 
-- **引擎**：Tesseract OCR（已进行真实图片识别），RapidOCR 3.x/ONNX（GitHub Actions Linux/Windows 真模型推理通过；Windows 图形化实机仍待验收）。
-- **API**：只绑定本机 `127.0.0.1:18765` 的 FastAPI 服务，需要持久化随机 API Key；Base64 PNG/JPEG/WEBP/BMP/TIFF 输入。
-- **数据集**：本地 SQLite + 原图转 PNG，重复图片去重、人工审核、版本冲突保护、train/val/test 数据集分组、原 JSONL ZIP 导出，并新增 PaddleOCR **文字检测**和**文字识别**训练数据 ZIP（仅人工审核数据，不改变原 API）。
-- **标注界面**：内置本地页面，支持导入、预览、鼠标框选、OCR 建议、手动纠错、保存、审核。
-- **测试**：原有 25 项 Python 单元/API 测试与真实 Tesseract OCR 此前通过；新增 PaddleOCR 格式/API 回归测试和 Linux/Windows RapidOCR **真实模型** CI 验收流程，最新 CI 已通过：单元/API 回归 63 passed、3 skipped，Linux 真模型 1 passed、1 skipped，Windows 真模型 2 passed。Windows 浏览器交互与实际部署仍需验收。
+[![LocalOCR regression and real RapidOCR inference](https://github.com/07xh/LocalOCR/actions/workflows/ocr-tests.yml/badge.svg)](https://github.com/07xh/LocalOCR/actions/workflows/ocr-tests.yml)
+[![Windows portable EXE build and smoke test](https://github.com/07xh/LocalOCR/actions/workflows/windows-exe.yml/badge.svg)](https://github.com/07xh/LocalOCR/actions/workflows/windows-exe.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Loopback%20API-009688?logo=fastapi&logoColor=white)
 
-## Windows 便携 EXE（GitHub Actions 构建）
+[项目简介](#项目简介) · [核心特性](#核心特性) · [架构与目录结构](#架构与目录结构) · [快速开始](#快速开始) · [HTTP API 与命令行](#http-api-与命令行) · [模型微调与评测](#模型微调与评测) · [相关文档](#相关文档)
 
-仓库新增 [Windows EXE CI](.github/workflows/windows-exe.yml)；[已通过验收的便携包](https://github.com/07xh/LocalOCR/actions/runs/45042249094/artifacts/14761314423)（需要登录 GitHub 下载，Actions 产物有保留期限），采用 PyInstaller 的 **onedir** 模式，把 LocalOCR、网页资源、RapidOCR 和 ONNX 模型打包成 `LocalOCR-Windows-x64-portable.zip`。只有 CI 中实际运行生成的 EXE 通过模型加载、合成图像识别和本地 Studio API 测试才会上载该文件为 Actions 构建产物（**不是 GitHub Release**）。
+</div>
 
-GitHub Actions 下载的外层 artifact ZIP 内可能还包含一个分发 ZIP，请逐层解压后，双击 `LocalOCR.exe` 可打开本地工作台。要显示 API Key，在解压目录打开终端执行 `LocalOCR.exe key`。不可只复制 EXE、删掉 `_internal` 目录；模型及 DLL 位于同一分发目录。训练功能仍需另外安装完整 PaddlePaddle/PaddleOCR 和本地预训练权重，**不包含在便携包内**。**在便携版训练面板中必须填写「训练环境 Python」**，例如 `D:\\PaddleEnv\\Scripts\\python.exe`，并确认这个 Python 已安装 PaddlePaddle。软件在启动训练前会尝试在该环境导入 PaddlePaddle，拒绝误用 `LocalOCR.exe` 自身启动训练。
+---
 
-注意：CI 通过只证明 Windows Runner 的安装/识别/启动工作流；用户电脑、杀毒软件和不同 Windows 版本仍需实机验收。
+## 项目简介
 
-## 离线环境诊断
+`LocalOCR`（包名 `localocr-lab`）是一个独立开源的本地图像 OCR、鉴权回环 API 与标注训练工作台项目，与既有私有仓库完全分离（不依赖也不修改 `campus-toolkit/tk_tool`）。
 
-在工作台连接本机 API Key 后，点击「环境诊断」查看 SQLite、数据目录、工作台资源、已安装 OCR 后端与便携包中的 ONNX 数量，诊断响应**不包含 API Key 或绝对文件路径**。
+核心目标是在完全可控的本机环境中完成**用户有权处理的图像识别**、**为外部程序提供标准本地 HTTP API**，以及**构建可人工审核的训练集以支持自有 PaddleOCR 模型微调与独立评测**。
 
-命令行可执行 `LocalOCR.exe doctor`（源码模式为 `python -m localocr doctor`）进行快速自检；`LocalOCR.exe doctor --deep` 会额外用工具生成的英文图片实际执行一次本地 RapidOCR 推理。深度诊断是识别链路测试，**并不证明真实照片准确率，也不是已经物理断网的测试**。
+## 核心特性
 
-## Windows 安装（推荐 Windows 10/11，Python 3.10+）
+### 1. 双后端本地识别与回环 API
+- **双 OCR 引擎**：支持 **RapidOCR 3.x / ONNX**（已在 GitHub Actions Linux / Windows 真模型推理通过）与 **Tesseract OCR**（支持本地 `tesseract.exe` 识别）。
+- **回环鉴权 FastAPI 服务**：仅绑定 `127.0.0.1:18765`，要求持久化随机 `X-API-Key`；支持 Base64 编码的 PNG / JPEG / WEBP / BMP / TIFF 图片输入。
+- **离线环境诊断**：内置 `doctor` 命令与工作台「环境诊断」面板，检查 SQLite、数据目录、前端资源、OCR 后端与 ONNX 模型数量（诊断输出不含 API Key 或绝对路径）；`doctor --deep` 会使用程序生成的合成英文图实际执行一次本地 RapidOCR 推理。
 
-在解压后的项目根目录打开 PowerShell：
+### 2. 数据集管理与内置标注工作台
+- **本地 SQLite 与原图管理**：自动将原图标准化为 PNG 保存，支持重复图片去重、人工审核状态、乐观锁版本冲突保护及 `train` / `val` / `test` 显式数据集划分。
+- **浏览器标注界面**：访问 `http://127.0.0.1:18765/studio`，支持图片导入、预览、鼠标框选、OCR 预标注建议、手动纠错、保存与人工审核；**模型猜测不会自动写入真值**，仅人工审核通过的样本参与默认导出。
+- **多格式训练集导出**：支持原 JSONL ZIP，以及标准 **PaddleOCR 文字检测集**（`GET /v1/datasets/export/paddle-det`）与按四点框矫正裁剪的 **PaddleOCR 文字识别集**（`GET /v1/datasets/export/paddle-rec`，输出 `rec_gt_train.txt`、`rec_gt_val.txt`、`rec_gt_test.txt`）。
+
+### 3. 本地 PaddleOCR 微调、断点续训与独立评测
+- **本地微调与断点续训**：工作台底部集成「本地模型训练」面板，通过直连本机 `tools/train.py`（不经过 Shell）调用官方 PaddleOCR 进行微调；支持配置预检、实时日志、取消任务、历史任务查询、产物登记（记录路径/哈希/来源，**不自动替换运行中的 RapidOCR 模型**）以及从 `latest` 或 `best_accuracy` 检查点断点续训。
+- **已审核测试集直测与报告导出**：提供 `POST /v1/evaluation/reviewed-test` 直接对独立 `test` 集文字框裁剪进行本地 OCR 实测（分批或批量汇总），计算加权 CER、整行精确匹配率与耗时，并支持导出不含原图与参考文本的 JSON 评测报告；亦支持基于外部 `predictions.jsonl` 与 `rec_gt_test.txt` 对照评估。
+
+## 架构与目录结构
+
+```mermaid
+flowchart LR
+    UI["本地标注工作台 (/studio)"] -->|"X-API-Key"| API["FastAPI 回环服务 (127.0.0.1:18765)"]
+    Ext["外部本地程序 / CLI"] -->|"X-API-Key"| API
+    API --> Engine["engine.py (RapidOCR / Tesseract)"]
+    API --> Dataset["dataset.py (SQLite + PNG + 审核/导出)"]
+    API --> Train["training.py (本机 PaddleOCR 微调与续训)"]
+    API --> Eval["evaluation.py / live_evaluation.py (CER & 精确匹配评测)"]
+```
+
+```text
+LocalOCR/
+├── localocr/
+│   ├── api.py             # 鉴权 HTTP API、数据集接口、评测接口与内嵌工作台托管
+│   ├── cli.py             # localocr 命令行入口（studio / serve / key / engines / recognize / doctor）
+│   ├── engine.py          # RapidOCR / Tesseract 双后端封装
+│   ├── dataset.py         # SQLite 元数据、原图存储、去重、审核与版本冲突保护
+│   ├── paddle_export.py   # PaddleOCR 检测集导出
+│   ├── rec_export.py      # PaddleOCR 识别集四点矫正裁剪与导出
+│   ├── training.py        # 本机 PaddleOCR 微调任务管理、历史登记与断点续训
+│   ├── evaluation.py      # 基于 predictions.jsonl 的独立测试集评估
+│   ├── live_evaluation.py # 已审核 test 集分批本地 OCR 实测
+│   ├── doctor.py          # 离线环境诊断与 --deep 推理链路自检
+│   ├── image_io.py        # 图片安全解码
+│   ├── settings.py        # 本机配置路径与 API Key 管理
+│   └── web/               # HTML / CSS / JS 本地标注与训练工作台
+├── scripts/               # Windows 安装启动脚本、EXE 打包入口与烟雾测试脚本
+├── tests/                 # API、引擎、数据集、导出、训练/续训与评测回归测试
+├── samples/               # 无个人信息的演示图片（sample.png）
+├── docs/                  # API 文档、模型部署、路线图、审计修正与开源来源
+└── pyproject.toml         # Python 包元数据与可选依赖
+```
+
+## 快速开始
+
+### 方式一：Windows 源码一键安装（推荐 Windows 10/11，Python 3.10+）
+
+在仓库根目录打开 PowerShell 执行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install_windows.ps1
 .\scripts\start_windows.bat
 ```
 
-脚本创建 `.venv`，安装依赖并启动本地工作台。默认浏览器页面 `http://127.0.0.1:18765/studio`。打开页面后需要 API Key，可从另一个 PowerShell 窗口执行：
+脚本会自动创建 `.venv`、安装依赖并打开工作台 `http://127.0.0.1:18765/studio`。随后在另一个 PowerShell 窗口获取本地 API Key 并粘贴到网页顶部连接栏：
 
 ```powershell
 .\.venv\Scripts\python.exe -m localocr key
 ```
 
-将 Key 粘贴到网页顶部连接栏即可。API Key 保存在 `%LOCALAPPDATA%\LocalOCR\auth.json`，数据集默认保存在 `%LOCALAPPDATA%\LocalOCR\dataset\`。网页只将 Key 存于当前标签页 `sessionStorage`，不会上传到外网或跟随源码打包。
+> [!NOTE]
+> - API Key 持久化保存在 `%LOCALAPPDATA%\LocalOCR\auth.json`，数据集默认位于 `%LOCALAPPDATA%\LocalOCR\dataset\`。前端仅将 Key 保存在当前标签页的 `sessionStorage`，不上传外网。
+> - RapidOCR 首次安装需包源可达以拉取模型文件，请在联网完成初始化后再做断网启动验收。
+> - 如需改用 Tesseract 后端，可执行 `py -3 -m venv .venv` 后运行 `.\.venv\Scripts\python.exe -m pip install -e ".[tesseract]"`，并另行安装 `tesseract.exe`（加入 `PATH` 且配置语言包）。
 
-**RapidOCR 模型：** 安装首次需要包源可达，模型文件可能需要额外下载。请在实际机器上完成首次初始化后再做断网启动验收。如果暂时无法安装 RapidOCR，可使用 Tesseract 后端：
+### 方式二：Windows 便携 EXE（GitHub Actions 构建产物）
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[tesseract]"
+仓库提供 [Windows EXE CI](.github/workflows/windows-exe.yml)，通过 PyInstaller **onedir** 模式将 LocalOCR、网页资源、RapidOCR 与 ONNX 模型打包为 `LocalOCR-Windows-x64-portable.zip`。仅当 CI 中实际运行生成的 EXE 通过模型加载、合成图识别与本地 Studio API 验收后才上传产物（参考 [已通过验收的便携包运行记录](https://github.com/07xh/LocalOCR/actions/runs/45042249094/artifacts/14761314423)，需登录 GitHub 下载且受 Actions 保留期限制，**并非 GitHub Release**）。
+
+使用注意：
+- 逐层解压下载的 ZIP 后，双击 `LocalOCR.exe` 启动本地工作台；在解压目录终端运行 `LocalOCR.exe key` 查看 API Key。
+- **切勿**单独复制 `LocalOCR.exe` 或删除同级 `_internal` 目录（模型与 DLL 均位于该目录）。
+- 便携包不含 PaddlePaddle / PaddleOCR；若在便携版中使用训练面板，必须填写外部「训练环境 Python」（如 `D:\PaddleEnv\Scripts\python.exe`），软件启动前会校验该环境可导入 PaddlePaddle，防止误用 `LocalOCR.exe` 自身。
+
+### 方式三：运行测试套件
+
+```sh
+python -m pip install -e ".[dev,tesseract]"
+python -m pytest -q
 ```
 
-Tesseract 是另一款需要单独安装的程序；还需将 `tesseract.exe` 放入 PATH 并准备相应语言包。Python 包单独安装不足以完成实际 OCR。
+## HTTP API 与命令行
 
-## 命令行
+### 常用 CLI 命令
 
-```bash
-python -m localocr studio                  # API + 自动打开标注工作台
-python -m localocr studio --no-browser     # API + 手动打开浏览器
-python -m localocr serve                   # 仅启动 API
-python -m localocr key                     # 显示本地 API Key
-python -m localocr engines                 # 列出当前可检测的识别引擎
+```sh
+python -m localocr studio                             # 启动 API 并自动打开标注工作台
+python -m localocr studio --no-browser                # 仅启动服务，手动打开浏览器
+python -m localocr serve                              # 仅启动回环 HTTP API
+python -m localocr key                                # 输出本机 API Key
+python -m localocr engines                            # 列出可用识别引擎
 python -m localocr recognize samples/sample.png --engine auto
+python -m localocr doctor                             # 快速环境自检（--deep 追加合成图推理）
 ```
 
-## API 示例（供其他本地程序调用）
+### Python 调用示例
 
 ```python
-import base64, json, subprocess, sys
+import base64
+import json
+import subprocess
+import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-key = subprocess.check_output([sys.executable, '-m', 'localocr', 'key'], text=True).strip()
-encoded = base64.b64encode(Path('samples/sample.png').read_bytes()).decode('ascii')
-req = Request('http://127.0.0.1:18765/v1/ocr',
-              data=json.dumps({'image_base64': encoded, 'engine': 'auto'}).encode(),
-              headers={'X-API-Key': key, 'Content-Type': 'application/json'}, method='POST')
+key = subprocess.check_output([sys.executable, "-m", "localocr", "key"], text=True).strip()
+encoded = base64.b64encode(Path("samples/sample.png").read_bytes()).decode("ascii")
+req = Request(
+    "http://127.0.0.1:18765/v1/ocr",
+    data=json.dumps({"image_base64": encoded, "engine": "auto"}).encode(),
+    headers={"X-API-Key": key, "Content-Type": "application/json"},
+    method="POST",
+)
 with urlopen(req, timeout=90) as response:
-    print(json.load(response)['text'])
+    print(json.load(response)["text"])
 ```
 
-网页工作台的「PaddleOCR 检测集」按钮或 `GET /v1/datasets/export/paddle-det` 可获取已审核标注的标准检测格式 ZIP；「PaddleOCR 识别集」或 `GET /v1/datasets/export/paddle-rec` 可获取按四点框矫正裁剪的文字识别训练集（`rec_gt_train.txt`、`rec_gt_val.txt`、`rec_gt_test.txt`）。训练/验证/测试划分需要用户在样本中明确设置，工具不会把未分配样本直接用于训练。
+成功响应包含 `engine`、`text`、`lines`、`width`、`height`、`elapsed_ms`。完整接口列表见 [`docs/API.md`](docs/API.md)。
 
-### 训练任务历史、模型登记与独立评估
+## 模型微调与评测
 
-训练工作台新增「查看历史任务」「查看已登记模型」「登记训练产物」「计算 CER / 整行正确率」。模型版本表只保存本地已完成训练产物的路径、哈希与来源，不会自动替换运行中的 RapidOCR。训练日志可显示观测到的轮次进度；服务重启后对无法确认的运行状态明确标记为 `unknown_after_restart`。
+1. **标注与显式划分**：在工作台核对文字并人工审核，将样本明确划分至 `train` / `val`，并保持 `test` 集完全独立。
+2. **导出与环境准备**：导出「PaddleOCR 识别集」ZIP 并解压；另行安装与设备兼容的 PaddlePaddle，从官方 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 获取源码与 **PP-OCRv5 mobile-rec** 预训练权重（`.pdparams`），切勿使用来源不明的权重。
+3. **预检与训练**：在工作台「本地模型训练」面板填入源码目录、数据目录与权重路径，先点击「检查配置」（校验至少 2 条训练样本与 1 条验证样本、路径无越界、不自动纳入测试集），通过后「启动训练」（默认 CPU、10 轮、batch=4；支持任务历史、产物登记与基于 `resume_candidates` 的 `latest`/`best_accuracy` 断点续训）。
+4. **独立测试集评估**：可直接通过「评估测试集（首批） / 批量汇总 / 导出 JSON 报告」（`POST /v1/evaluation/reviewed-test`，仅评估识别，不评估检测）或对照外部 `predictions.jsonl` 计算加权 CER 与整行精确匹配率。
 
-准确率评估要求 **test 集独立于训练/验证集**。使用另行生成的 `predictions.jsonl`，每行形如 `{"image":"rec/test/123.png","text":"识别文本"}`，与 `rec_gt_test.txt` 对照计算 CER 和精确匹配率；遗漏预测会计为错误，且不向 API 返回参考文字。这里只建立了可复现的评估入口，**还未跑出针对你实际图片的准确率报告**。
+## 隐私、合规与当前限制
 
-### 断点续训（可选）
+- **纯本地与零外传**：API 仅监听 `127.0.0.1:18765`；所有图片存储、OCR 推理、训练与评测均在本机完成，不向云端发送标注图片或文本；不包含任何第三方网站验证码在线验证或自动注册功能。
+- **使用范围**：请仅处理本人拥有或已获授权的图片，避免将评测报告中的样本 ID 与真实身份关联。
+- **当前验收状态**：
+  - 已通过 Python 单元/API 回归、Linux / Windows RapidOCR 真模型推理 CI、Windows 便携 EXE 打包冒烟，以及 Linux CI 基于合成数据的 PaddleOCR 真实训练、断点续训与推理链路验证。
+  - Windows 便携包尚非 GitHub Release 正式发行版；不同 Windows 实机/杀软环境、物理完全断网启动以及实际业务图片的端到端准确率仍需在目标机器上实机验收。
 
-训练面板现在允许填写「恢复既有训练」任务 ID，并选择 `latest` 或 `best_accuracy`。进入「查看历史任务」确认可用的 `resume_candidates`，再填入原任务的本机 PaddleOCR 目录、数据集和预训练权重。通过「检查配置」之后才启动新的训练任务，原产物不会被覆盖。仅当原任务已经结束、存在完整的模型/优化器/训练状态文件并且原始训练设置和训练/验证标签没有改变，才允许恢复。此功能已在 Linux CI 中使用官方 PaddleOCR 和合成文字数据验证了真实训练、断点续训及推理；Windows 端和实际个人数据仍待验收。
+## 相关文档
 
-### 本地 PaddleOCR 模型微调入口
+- [HTTP API 参考 (docs/API.md)](docs/API.md)
+- [模型部署说明 (docs/MODEL_DEPLOYMENT.md)](docs/MODEL_DEPLOYMENT.md)
+- [开发路线图 (docs/ROADMAP.md)](docs/ROADMAP.md)
+- [开源来源与许可证核查 (docs/SOURCES.md)](docs/SOURCES.md)
+- [审计与修正记录 (docs/AUDIT_CORRECTIONS.md)](docs/AUDIT_CORRECTIONS.md)
+- [测试报告 (TEST_REPORT.md)](TEST_REPORT.md)
 
-标注工作台底部新增「本地模型训练」折叠栏。操作步骤：
+## 开源协议
 
-1. 在标注界面校对文字，人工审核并将样本**明确分配**至训练集与验证集；测试集保持独立。
-2. 导出「PaddleOCR 识别集」ZIP，解压到本机数据目录。
-3. 另行安装与设备兼容的 PaddlePaddle，并从官方 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 获取可信源码及 **PP-OCRv5 mobile-rec** 预训练权重（.pdparams）。不要使用不明来源权重。
-4. 输入 PaddleOCR 源码目录、解压数据目录、权重路径；使用「检查配置」预检。预检检查至少 2 张训练文字裁剪、1 张验证文字裁剪、路径存在且无越界；不自动拿测试数据训练。
-5. 「启动训练」将运行本机 `tools/train.py`（不经过 Shell），可以刷新日志、取消任务。成功完成后会在任务输出目录发现 `.pdparams` 模型文件；**不会自动把训练结果替换掉 RapidOCR 正在使用的模型**。
-
-默认 CPU、10 轮、batch=4；小样本应先降低 batch size。模型训练执行效果依赖本机 PaddlePaddle、内存和配置，**现已在 Linux CI 使用合成数据真实跑通训练与续训，但不代表在实际图片上达到所需准确率**。这不是云端训练服务，也不会向外发送标注图片。
-
-其他接口请查看 [`docs/API.md`](docs/API.md)。成功响应包含 `engine`, `text`, `lines`, `width`, `height`, `elapsed_ms`。OCR 的模型猜测**不会自动存为真值**，需要人工核对保存；只审核过的样本会进入默认 ZIP 导出。
-
-## 项目结构
-
-```text
-LocalOCR/
-├── localocr/
-│   ├── api.py             # 鉴权 HTTP API / 数据集接口 / 内嵌网页
-│   ├── cli.py             # 本地 CLI / 启动工作台
-│   ├── engine.py          # RapidOCR/Tesseract 双后端
-│   ├── dataset.py         # SQLite、图片保管、标注和审核、导出
-│   ├── image_io.py        # 图片安全解码
-│   ├── settings.py        # 用户配置和密钥
-│   └── web/               # HTML / CSS / JavaScript 标注界面
-├── scripts/              # Windows 安装与启动脚本
-├── tests/                # 真实 OCR 和 API / 样本单测
-├── samples/              # 无个人信息的演示图片
-└── docs/                 # API、架构路线、开源来源
-```
-
-## 已审核测试集的本地 OCR 实测
-
-在工作台中导入自己拥有或有权处理的图片，修改 OCR 建议并人工审核，再将保留图片设置为 `test`。打开训练面板，选择引擎并点击「评估测试集（首批）」；新的 `POST /v1/evaluation/reviewed-test` 不需要导出文件或手动准备 predictions.jsonl，即可真实调用本地 OCR，对文字框裁剪做 CER、精确匹配与耗时评估。支持分批测试，并且不把 OCR 建议当作真实标签。**仅评估识别，不评估图像检测；首批准确率并非全数据集准确率**。详细见 `docs/API.md`。
-
-## 保存 OCR 评测报告
-
-「本地模型训练」的测试集评估区现在有「批量汇总」和「导出 JSON 报告」。评测会保留独立测试集的修订指纹、所选引擎、完成/部分完成状态、总区域精确匹配率、按总参考字符加权的 CER、耗时与文字长度分组数据；JSON 不包含原始图片、正确文本或识别候选文本。结果仅在浏览器当前标签页临时保存，点击导出后才写入本机下载目录。切换引擎会重置单批「下一批」状态，避免意外混合不同引擎；执行批量汇总时禁止并行单批操作。请只使用本人或已获授权的图片，避免将报告中的样本 ID 与真实身份对应。
-
-## 实际限制与后续
-
-现阶段有**可运行的本地 OCR + 数据标注工作台源码**，并已由 Windows GitHub Actions **实际打包便携 EXE 并运行真实 OCR、网页及鉴权验收**，但尚非 GitHub Releases 正式发行版，也未完成用户电脑上的实机验收。已完成 Linux CI 合成数据的实际模型训练、续训与推理链路；Windows 图形界面实机、完全断网启动和真实图片识别准确率仍待验收。代码不包含任何第三方网站验证码在线验证/自动注册操作。
-
-测试：`python -m pip install -e '.[dev,tesseract]'` 后运行 `python -m pytest -q`。参考项目及许可证核查入口见 [`docs/SOURCES.md`](docs/SOURCES.md)。
+本项目采用 [MIT License](LICENSE) 开源协议。
